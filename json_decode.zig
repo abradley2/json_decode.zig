@@ -370,16 +370,30 @@ test "JSON Decode" {
             age: ?u8,
         };
 
-        const decoder = json_decode.object(Output, .{
-            .age = json_decode.optionalFieldIn(u8, &.{
-                .{ .name = "users" },
-                .{ .index = 0 },
-                .{ .name = "age" },
-            }, json_decode.jsonUint(u8)),
-        });
+        const decoder = json_decode.object(
+            Output,
+            .{
+                .age = json_decode.optionalFieldIn(
+                    u8,
+                    &.{
+                        .{ .name = "users" },
+                        .{ .index = 0 },
+                        .{ .name = "age" },
+                    },
+                    json_decode.jsonUint(u8),
+                ),
+            },
+        );
 
         var parse_context: json_decode.Context = .init(input);
-        const output = try json_decode.parse(Output, arena, &parse_context, decoder);
+        const output = json_decode.parse(Output, arena, &parse_context, decoder) catch |err| {
+            var error_buffer: [512]u8 = undefined;
+            var error_writer: std.Io.Writer = .fixed(error_buffer[0..]);
+
+            try parse_context.print(&error_writer);
+            std.debug.print("Test error: {s}\n", .{error_writer.buffered()});
+            return err;
+        };
 
         try std.testing.expectEqual(null, output.age);
     }
@@ -453,16 +467,180 @@ test "JSON Decode" {
         };
 
         var parse_context: json_decode.Context = .init(input);
-        _ = json_decode.parse(Output, arena, &parse_context, Output.decoder) catch {
+        _ = json_decode.parse(Output, arena, &parse_context, Output.decoder) catch ret: {
             var error_buffer: [1_024]u8 = undefined;
             var error_writer: std.Io.Writer = .fixed(error_buffer[0..]);
 
             try parse_context.print(&error_writer);
             try std.testing.expectEqualStrings("Expected integer, got bool at user.details.age", error_writer.buffered());
 
-            return undefined;
+            break :ret undefined;
         };
     }
+
+    {
+        const input =
+            \\{ "user": {}, "id": 1 }
+        ;
+
+        const Output: type = struct {
+            age: ?u8,
+            id: u32,
+            pub const decoder = json_decode.object(@This(), .{
+                .age = json_decode.optionalFieldIn(
+                    u8,
+                    &.{
+                        .{ .name = "user" },
+                        .{ .name = "details" },
+                        .{ .name = "age" },
+                    },
+                    json_decode.jsonUint(u8),
+                ),
+                .id = json_decode.field(
+                    u32,
+                    "id",
+                    json_decode.jsonUint(u32),
+                ),
+            });
+        };
+
+        var parse_context: json_decode.Context = .init(input);
+        _ = json_decode.parse(Output, arena, &parse_context, Output.decoder) catch ret: {
+            var error_buffer: [1_024]u8 = undefined;
+            var error_writer: std.Io.Writer = .fixed(error_buffer[0..]);
+
+            try parse_context.print(&error_writer);
+            try std.testing.expectEqualStrings("Expected integer, got bool at id", error_writer.buffered());
+
+            break :ret undefined;
+        };
+    }
+
+    {
+        const input =
+            \\{ "user": { "details": {}, "id": false } }
+        ;
+
+        const User: type = struct {
+            age: ?u8,
+            id: u32,
+
+            pub const decoder = json_decode.object(@This(), .{
+                .age = json_decode.optionalFieldIn(u8, &.{
+                    .{ .name = "details" },
+                    .{ .name = "age" },
+                }, json_decode.jsonUint(u8)),
+                .id = json_decode.field(u32, "id", json_decode.jsonUint(u32)),
+            });
+        };
+
+        const Output: type = struct {
+            user: User,
+        };
+
+        const decoder = json_decode.object(Output, .{
+            .user = json_decode.field(User, "user", User.decoder),
+        });
+
+        var parse_context: json_decode.Context = .init(input);
+        const output = json_decode.parse(Output, arena, &parse_context, decoder);
+        try std.testing.expectError(error.InvalidJSON, output);
+
+        var error_buffer: [1_024]u8 = undefined;
+        var error_writer: std.Io.Writer = .fixed(error_buffer[0..]);
+        try parse_context.print(&error_writer);
+        try std.testing.expectEqualStrings("Expected integer, got bool at user.id", error_writer.buffered());
+    }
+}
+
+test "fieldIn expects an array before an index and prints the path once" {
+    var arena_allocator: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_allocator.deinit();
+
+    const input =
+        \\{ "users": false }
+    ;
+    const decoder = fieldIn(bool, &.{
+        .{ .name = "users" },
+        .{ .index = 0 },
+    }, jsonBool);
+
+    var ctx: Context = .init(input);
+    const output = parse(bool, arena_allocator.allocator(), &ctx, decoder);
+    try std.testing.expectError(error.InvalidJSON, output);
+
+    var buffer: [256]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try ctx.print(&writer);
+    try std.testing.expectEqualStrings("Invalid JSON value, expecting array with index 0, got bool at users", writer.buffered());
+}
+
+test "optionalFieldIn expects an object before a field in an array element" {
+    var arena_allocator: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_allocator.deinit();
+
+    const input =
+        \\{ "users": [false] }
+    ;
+    const decoder = optionalFieldIn(bool, &.{
+        .{ .name = "users" },
+        .{ .index = 0 },
+        .{ .name = "active" },
+    }, jsonBool);
+
+    var ctx: Context = .init(input);
+    const output = parse(?bool, arena_allocator.allocator(), &ctx, decoder);
+    try std.testing.expectError(error.InvalidJSON, output);
+
+    var buffer: [256]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try ctx.print(&writer);
+    try std.testing.expectEqualStrings("Invalid JSON value, expecting object with key active, got bool at users[0]", writer.buffered());
+}
+
+test "fieldIn distinguishes indexing an object from a missing array element" {
+    var arena_allocator: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_allocator.deinit();
+
+    const input =
+        \\{ "users": {} }
+    ;
+    const decoder = fieldIn(bool, &.{
+        .{ .name = "users" },
+        .{ .index = 0 },
+    }, jsonBool);
+
+    var ctx: Context = .init(input);
+    const output = parse(bool, arena_allocator.allocator(), &ctx, decoder);
+    try std.testing.expectError(error.InvalidJSON, output);
+
+    var buffer: [256]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try ctx.print(&writer);
+    try std.testing.expectEqualStrings("Attempted to access an object with an index key at users", writer.buffered());
+}
+
+test "optionalFieldIn rejects a named field on an array" {
+    var arena_allocator: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_allocator.deinit();
+
+    const input =
+        \\{ "users": [[]] }
+    ;
+    const decoder = optionalFieldIn(bool, &.{
+        .{ .name = "users" },
+        .{ .index = 0 },
+        .{ .name = "active" },
+    }, jsonBool);
+
+    var ctx: Context = .init(input);
+    const output = parse(?bool, arena_allocator.allocator(), &ctx, decoder);
+    try std.testing.expectError(error.InvalidJSON, output);
+
+    var buffer: [256]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try ctx.print(&writer);
+    try std.testing.expectEqualStrings("Attempted to access an array with a named key at users[0]", writer.buffered());
 }
 
 pub const Error = error{
@@ -827,15 +1005,21 @@ const Container: type = union(enum) {
     object: ObjectMap,
     array: Array,
 
-    pub fn get(self: Container, key: Key) ?Value {
+    pub fn get(self: Container, ctx: *Context, key: Key) Error!?Value {
         return switch (self) {
             .object => |o| switch (key) {
                 .name => |name| o.get(name),
-                else => null,
+                .index => {
+                    ctx.setError("Attempted to access an object with an index key", .{});
+                    return error.InvalidJSON;
+                },
             },
             .array => |a| switch (key) {
                 .index => |idx| if (idx < a.items.len) a.items[idx] else return null,
-                else => null,
+                else => {
+                    ctx.setError("Attempted to access an array with a named key", .{});
+                    return error.InvalidJSON;
+                },
             },
         };
     }
@@ -848,14 +1032,18 @@ pub fn fieldIn(comptime T: type, comptime path: []const Key, comptime decoder: D
                 .object => |o| Container{ .object = o },
                 .array => |a| Container{ .array = a },
                 else => {
-                    ctx.setError("Invalid JSON value, expecting object, got {s}", .{fieldType(value)});
+                    switch (path[0]) {
+                        .index => |idx| ctx.setError("Invalid JSON value, expecting array with index {d}, got {s}", .{ idx, fieldType(value) }),
+                        .name => |name| ctx.setError("Invalid JSON value, expecting object with key {s}, got {s}", .{ name, fieldType(value) }),
+                    }
+
                     return Error.InvalidJSON;
                 },
             };
 
             var current_value: Value = value;
             for (0..path.len) |i| {
-                current_value = obj.get(path[i]) orelse {
+                current_value = try obj.get(ctx, path[i]) orelse {
                     switch (path[i]) {
                         .name => |name| ctx.setError("Missing field {s}", .{name}),
                         .index => |idx| ctx.setError("Missing index {d}", .{idx}),
@@ -877,13 +1065,13 @@ pub fn fieldIn(comptime T: type, comptime path: []const Key, comptime decoder: D
                     .object => |o| obj = Container{ .object = o },
                     .array => |a| obj = Container{ .array = a },
                     else => {
-                        switch (path[i]) {
+                        switch (path[i + 1]) {
                             .name => |name| ctx.setError(
-                                "Invalid JSON value, expecting object at {s}, got {s}",
+                                "Invalid JSON value, expecting object with key {s}, got {s}",
                                 .{ name, fieldType(current_value) },
                             ),
                             .index => |idx| ctx.setError(
-                                "Invalid JSON value, expecting array at index {d}, got {s}",
+                                "Invalid JSON value, expecting array with index {d}, got {s}",
                                 .{ idx, fieldType(current_value) },
                             ),
                         }
@@ -914,14 +1102,25 @@ pub fn optionalFieldIn(comptime T: type, comptime path: []const Key, comptime de
                 .object => |o| Container{ .object = o },
                 .array => |a| Container{ .array = a },
                 else => {
-                    ctx.setError("Invalid JSON value, expecting object, got {s}", .{fieldType(value)});
+                    switch (path[0]) {
+                        .index => |idx| ctx.setError("Invalid JSON value, expecting array with index {d}, got {s}", .{ idx, fieldType(value) }),
+                        .name => |name| ctx.setError("Invalid JSON value, expecting object with key {s}, got {s}", .{ name, fieldType(value) }),
+                    }
+
                     return Error.InvalidJSON;
                 },
             };
 
             var current_value: Value = value;
             for (0..path.len) |i| {
-                current_value = obj.get(path[i]) orelse return null;
+                current_value = try obj.get(ctx, path[i]) orelse .null;
+                switch (current_value) {
+                    .null => {
+                        for (0..i) |_| _ = ctx.pop();
+                        return null;
+                    },
+                    else => {},
+                }
 
                 switch (path[i]) {
                     .name => |name| ctx.pushField(name),
@@ -936,13 +1135,13 @@ pub fn optionalFieldIn(comptime T: type, comptime path: []const Key, comptime de
                     .object => |o| obj = Container{ .object = o },
                     .array => |a| obj = Container{ .array = a },
                     else => {
-                        switch (path[i]) {
+                        switch (path[i + 1]) {
                             .name => |name| ctx.setError(
-                                "Invalid JSON value, expecting object at {s}, got {s}",
+                                "Invalid JSON value, expecting object with key {s}, got {s}",
                                 .{ name, fieldType(current_value) },
                             ),
                             .index => |idx| ctx.setError(
-                                "Invalid JSON value, expecting array at index {d}, got {s}",
+                                "Invalid JSON value, expecting array with index {d}, got {s}",
                                 .{ idx, fieldType(current_value) },
                             ),
                         }
@@ -951,11 +1150,13 @@ pub fn optionalFieldIn(comptime T: type, comptime path: []const Key, comptime de
                 }
             }
 
+            const result = try decoder.decode(allocator, ctx, current_value);
+
             for (0..path.len) |_| {
                 _ = ctx.pop();
             }
 
-            return try decoder.decode(allocator, ctx, current_value);
+            return result;
         }
     };
 
