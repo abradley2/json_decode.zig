@@ -1,5 +1,6 @@
 # json_decode.zig
 
+JSON decoding in Zig with nice error messages
 
 ## Installation
 
