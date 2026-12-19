@@ -3,10 +3,6 @@
 JSON decoding in Zig with nicer error messages that tell you
 exactly what went wrong when decoding. For example: `Expected string, got integer at "hobbies[0].name"`
 
-Also provides utilities like `fieldIn` allowing you to decode nested fields at a path.
-You should not necessarily have to structure your types as a shadow of the JSON structure
-to properly decode things.
-
 ## Usage Example
 
 ```example.zig
@@ -55,7 +51,7 @@ const Person: type = struct {
             "hobbies",
             json_decode.array(Hobby, Hobby.decoder),
         ),
-        .top_hobby = json_decode.fieldIn(
+        .top_hobby = json_decode.path(
             []const u8,
             &.{
                 .{ .name = "hobbies" },
@@ -74,15 +70,24 @@ try std.testing.expectEqualStrings("Football", person.top_hobby);
 
 ## Handling Errors
 
-Error information is stored in the `json_decode.Context` struct. To print it, provide a writer.
+When a decoder returns `error.DecodeFailure`, the `json_decode.Context` contains
+the error message and path. JSON syntax errors come directly from `std.json`.
+
 ```example.zig
 const person = json_decode.parse(Person, arena.allocator(), &decode_context, Person.decoder) catch |err| {
-    var stderr_writer = std.Io.File.stderr().writer(std.testing.io, &.{});
-    try decode_context.printError(&stderr_writer.interface);
-
+    if (err == error.DecodeFailure) {
+        var stderr_writer = std.Io.File.stderr().writer(std.testing.io, &.{});
+        try decode_context.printErrorLn(&stderr_writer.interface);
+    }
     return err;
 };
 ```
+
+## Usage Notes
+
+* `json_decode.nullable` takes a decoder and makes it work for a field that may be null, *not for a field that may be missing*
+* `json_deocde.fieldOptional` , `json_decode.atOptional`, and `json_decode.pathOptional` work for fields that may be missing entirely (not just merely set to `null`)
+
 
 ## Installation
 
