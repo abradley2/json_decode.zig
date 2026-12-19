@@ -11,7 +11,7 @@ pub const Error = error{
     InvalidJSON,
 };
 
-pub const Segment: type = struct {
+pub const ErrorPathSegment: type = struct {
     buffer: [256]u8 = undefined,
     msg: []u8 = &.{},
 };
@@ -22,48 +22,62 @@ pub const Context: type = struct {
     error_buffer: [256]u8 = undefined,
     error_msg: []const u8 = &.{},
 
-    buffer: [16]Segment = undefined,
-    segments: []const Segment = &.{},
+    error_path_buffer: [16]ErrorPathSegment = undefined,
+    error_path: []const ErrorPathSegment = &.{},
 
     pub fn init(input: []const u8) Context {
         return .{ .input = input };
     }
 
-    pub fn print(ctx: *const Context, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    pub fn printError(ctx: *const Context, writer: *std.Io.Writer) std.Io.Writer.Error!void {
         try writer.writeAll(ctx.error_msg);
-        if (ctx.segments.len > 0) try writer.writeAll(" at ");
-        for (ctx.segments) |segment| {
-            try writer.writeAll(segment.msg);
+        if (ctx.error_path.len == 0) return;
+
+        try writer.writeAll(" at \"");
+        for (ctx.error_path) |segment| {
+            try std.json.Stringify.encodeJsonStringChars(segment.msg, .{}, writer);
         }
-        return;
+        try writer.writeByte('"');
+    }
+
+    pub fn printErrorLn(ctx: *const Context, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        try printError(ctx, writer);
+        try writer.writeByte('\n');
     }
 
     pub fn setError(ctx: *Context, comptime fmt: []const u8, args: anytype) void {
         ctx.error_msg = std.fmt.bufPrint(ctx.error_buffer[0..], fmt, args) catch &ctx.error_buffer;
     }
 
-    pub fn pop(ctx: *Context) ?Segment {
-        if (ctx.segments.len == 0) return null;
-        ctx.segments = ctx.buffer[0 .. ctx.segments.len - 1];
-        return ctx.buffer[ctx.segments.len];
-    }
-
-    pub fn pushField(ctx: *Context, field_name: []const u8) void {
-        if (ctx.segments.len > 0) {
-            ctx.push(".{s}", .{field_name});
-        } else {
-            ctx.push("{s}", .{field_name});
+    fn setExpectedContainerError(ctx: *Context, key: Key, value: Value) void {
+        switch (key) {
+            .index => |idx| ctx.setError("Invalid JSON value, expecting array with index {d}, got {s}", .{ idx, fieldType(value) }),
+            .name => |name| ctx.setError("Invalid JSON value, expecting object with key {f}, got {s}", .{ std.json.fmt(name, .{}), fieldType(value) }),
         }
     }
 
-    pub fn pushIndex(ctx: *Context, idx: usize) void {
-        ctx.push("[{d}]", .{idx});
+    pub fn popErrorSegment(ctx: *Context) ?ErrorPathSegment {
+        if (ctx.error_path.len == 0) return null;
+        ctx.error_path = ctx.error_path_buffer[0 .. ctx.error_path.len - 1];
+        return ctx.error_path_buffer[ctx.error_path.len];
     }
 
-    pub fn push(ctx: *Context, comptime fmt: []const u8, args: anytype) void {
-        var segment = &ctx.buffer[ctx.segments.len];
+    pub fn pushErrorField(ctx: *Context, field_name: []const u8) void {
+        if (ctx.error_path.len > 0) {
+            ctx.pushErrorSegment(".{s}", .{field_name});
+        } else {
+            ctx.pushErrorSegment("{s}", .{field_name});
+        }
+    }
+
+    pub fn pushErrorIndex(ctx: *Context, idx: usize) void {
+        ctx.pushErrorSegment("[{d}]", .{idx});
+    }
+
+    pub fn pushErrorSegment(ctx: *Context, comptime fmt: []const u8, args: anytype) void {
+        var segment = &ctx.error_path_buffer[ctx.error_path.len];
         segment.msg = std.fmt.bufPrint(segment.buffer[0..], fmt, args) catch &segment.buffer;
-        ctx.segments = ctx.buffer[0 .. ctx.segments.len + 1];
+        ctx.error_path = ctx.error_path_buffer[0 .. ctx.error_path.len + 1];
     }
 };
 
@@ -111,7 +125,7 @@ fn decodeJsonBool(allocator: Allocator, ctx: *Context, value: Value) Error!bool 
     return json_bool;
 }
 
-pub const jsonBool: Decoder(bool) = .{
+pub const boolean: Decoder(bool) = .{
     .decode = &decodeJsonBool,
 };
 
@@ -160,7 +174,7 @@ fn decodeJsonInt(T: type, allocator: Allocator, ctx: *Context, value: Value) Err
     return @truncate(json_int);
 }
 
-pub fn jsonInt(T: type) Decoder(T) {
+pub fn int(T: type) Decoder(T) {
     const IntDecoder: type = struct {
         pub fn decode(allocator: Allocator, ctx: *Context, value: Value) Error!T {
             return decodeJsonInt(T, allocator, ctx, value);
@@ -182,7 +196,7 @@ fn decodeJsonNull(allocator: Allocator, ctx: *Context, value: Value) Error!void 
     return;
 }
 
-pub const jsonNull: Decoder(void) = .{
+pub const nullValue: Decoder(void) = .{
     .decode = &decodeJsonNull,
 };
 
@@ -212,7 +226,7 @@ fn decodeJsonFloat(T: type, allocator: Allocator, ctx: *Context, value: Value) E
     return @floatCast(json_float);
 }
 
-pub fn jsonFloat(T: type) Decoder(T) {
+pub fn float(T: type) Decoder(T) {
     const FloatDecoder: type = struct {
         pub fn decode(allocator: Allocator, ctx: *Context, value: Value) Error!T {
             return decodeJsonFloat(T, allocator, ctx, value);
@@ -257,7 +271,7 @@ fn decodeJsonUint(T: type, allocator: Allocator, ctx: *Context, value: Value) Er
     return @truncate(@abs(json_int));
 }
 
-pub fn jsonUint(T: type) Decoder(T) {
+pub fn uint(T: type) Decoder(T) {
     const UintDecoder: type = struct {
         pub fn decode(allocator: Allocator, ctx: *Context, value: Value) Error!T {
             return decodeJsonUint(T, allocator, ctx, value);
@@ -283,7 +297,7 @@ fn decodeJsonString(allocator: Allocator, ctx: *Context, value: Value) Error![]c
     return str_copy;
 }
 
-pub const jsonString: Decoder([]const u8) = .{
+pub const string: Decoder([]const u8) = .{
     .decode = &decodeJsonString,
 };
 
@@ -300,11 +314,11 @@ pub fn array(comptime T: type, comptime decoder: Decoder(T)) Decoder([]T) {
 
             const decoded_items = try allocator.alloc(T, array_value.items.len);
             for (array_value.items, decoded_items, 0..) |item_value, *decoded, idx| {
-                ctx.pushIndex(idx);
+                ctx.pushErrorIndex(idx);
 
                 decoded.* = try decoder.decode(allocator, ctx, item_value);
 
-                _ = ctx.pop();
+                _ = ctx.popErrorSegment();
             }
 
             return decoded_items;
@@ -346,9 +360,9 @@ pub fn optionalField(comptime T: type, comptime field_name: []const u8, comptime
 
             const field_value = obj.get(field_name) orelse return null;
 
-            ctx.pushField(field_name);
+            ctx.pushErrorField(field_name);
             const result = try decoder.decode(allocator, ctx, field_value);
-            _ = ctx.pop();
+            _ = ctx.popErrorSegment();
 
             return result;
         }
@@ -395,11 +409,7 @@ pub fn fieldIn(comptime T: type, comptime path: []const Key, comptime decoder: D
                 .object => |o| Container{ .object = o },
                 .array => |a| Container{ .array = a },
                 else => {
-                    switch (path[0]) {
-                        .index => |idx| ctx.setError("Invalid JSON value, expecting array with index {d}, got {s}", .{ idx, fieldType(value) }),
-                        .name => |name| ctx.setError("Invalid JSON value, expecting object with key {s}, got {s}", .{ name, fieldType(value) }),
-                    }
-
+                    ctx.setExpectedContainerError(path[0], value);
                     return Error.InvalidJSON;
                 },
             };
@@ -408,7 +418,7 @@ pub fn fieldIn(comptime T: type, comptime path: []const Key, comptime decoder: D
             for (0..path.len) |i| {
                 current_value = try obj.get(ctx, path[i]) orelse {
                     switch (path[i]) {
-                        .name => |name| ctx.setError("Missing field {s}", .{name}),
+                        .name => |name| ctx.setError("Missing field {f}", .{std.json.fmt(name, .{})}),
                         .index => |idx| ctx.setError("Missing index {d}", .{idx}),
                     }
 
@@ -416,8 +426,8 @@ pub fn fieldIn(comptime T: type, comptime path: []const Key, comptime decoder: D
                 };
 
                 switch (path[i]) {
-                    .name => |name| ctx.pushField(name),
-                    .index => |idx| ctx.pushIndex(idx),
+                    .name => |name| ctx.pushErrorField(name),
+                    .index => |idx| ctx.pushErrorIndex(idx),
                 }
 
                 if (i == path.len - 1) {
@@ -428,16 +438,7 @@ pub fn fieldIn(comptime T: type, comptime path: []const Key, comptime decoder: D
                     .object => |o| obj = Container{ .object = o },
                     .array => |a| obj = Container{ .array = a },
                     else => {
-                        switch (path[i + 1]) {
-                            .name => |name| ctx.setError(
-                                "Invalid JSON value, expecting object with key {s}, got {s}",
-                                .{ name, fieldType(current_value) },
-                            ),
-                            .index => |idx| ctx.setError(
-                                "Invalid JSON value, expecting array with index {d}, got {s}",
-                                .{ idx, fieldType(current_value) },
-                            ),
-                        }
+                        ctx.setExpectedContainerError(path[i + 1], current_value);
                         return Error.InvalidJSON;
                     },
                 }
@@ -446,7 +447,7 @@ pub fn fieldIn(comptime T: type, comptime path: []const Key, comptime decoder: D
             const result = try decoder.decode(allocator, ctx, current_value);
 
             for (0..path.len) |_| {
-                _ = ctx.pop();
+                _ = ctx.popErrorSegment();
             }
 
             return result;
@@ -465,11 +466,7 @@ pub fn optionalFieldIn(comptime T: type, comptime path: []const Key, comptime de
                 .object => |o| Container{ .object = o },
                 .array => |a| Container{ .array = a },
                 else => {
-                    switch (path[0]) {
-                        .index => |idx| ctx.setError("Invalid JSON value, expecting array with index {d}, got {s}", .{ idx, fieldType(value) }),
-                        .name => |name| ctx.setError("Invalid JSON value, expecting object with key {s}, got {s}", .{ name, fieldType(value) }),
-                    }
-
+                    ctx.setExpectedContainerError(path[0], value);
                     return Error.InvalidJSON;
                 },
             };
@@ -479,15 +476,15 @@ pub fn optionalFieldIn(comptime T: type, comptime path: []const Key, comptime de
                 current_value = try obj.get(ctx, path[i]) orelse .null;
                 switch (current_value) {
                     .null => {
-                        for (0..i) |_| _ = ctx.pop();
+                        for (0..i) |_| _ = ctx.popErrorSegment();
                         return null;
                     },
                     else => {},
                 }
 
                 switch (path[i]) {
-                    .name => |name| ctx.pushField(name),
-                    .index => |idx| ctx.pushIndex(idx),
+                    .name => |name| ctx.pushErrorField(name),
+                    .index => |idx| ctx.pushErrorIndex(idx),
                 }
 
                 if (i == path.len - 1) {
@@ -498,16 +495,7 @@ pub fn optionalFieldIn(comptime T: type, comptime path: []const Key, comptime de
                     .object => |o| obj = Container{ .object = o },
                     .array => |a| obj = Container{ .array = a },
                     else => {
-                        switch (path[i + 1]) {
-                            .name => |name| ctx.setError(
-                                "Invalid JSON value, expecting object with key {s}, got {s}",
-                                .{ name, fieldType(current_value) },
-                            ),
-                            .index => |idx| ctx.setError(
-                                "Invalid JSON value, expecting array with index {d}, got {s}",
-                                .{ idx, fieldType(current_value) },
-                            ),
-                        }
+                        ctx.setExpectedContainerError(path[i + 1], current_value);
                         return Error.InvalidJSON;
                     },
                 }
@@ -516,7 +504,7 @@ pub fn optionalFieldIn(comptime T: type, comptime path: []const Key, comptime de
             const result = try decoder.decode(allocator, ctx, current_value);
 
             for (0..path.len) |_| {
-                _ = ctx.pop();
+                _ = ctx.popErrorSegment();
             }
 
             return result;
@@ -540,13 +528,13 @@ pub fn field(comptime T: type, comptime field_name: []const u8, comptime decoder
             };
 
             const field_value = obj.get(field_name) orelse {
-                ctx.setError("Missing field {s}", .{field_name});
+                ctx.setError("Missing field {f}", .{std.json.fmt(field_name, .{})});
                 return Error.InvalidJSON;
             };
 
-            ctx.pushField(field_name);
+            ctx.pushErrorField(field_name);
             const result = try decoder.decode(allocator, ctx, field_value);
-            _ = ctx.pop();
+            _ = ctx.popErrorSegment();
 
             return result;
         }
@@ -575,9 +563,9 @@ pub fn index(comptime T: type, comptime idx: comptime_int, comptime decoder: Dec
 
             const array_member = array_value.items[idx];
 
-            ctx.pushIndex(idx);
+            ctx.pushErrorIndex(idx);
             const result = try decoder.decode(allocator, ctx, array_member);
-            _ = ctx.pop();
+            _ = ctx.popErrorSegment();
 
             return result;
         }

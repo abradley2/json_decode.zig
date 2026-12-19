@@ -1,11 +1,79 @@
 const std = @import("std");
 const json_decode = @import("json_decode.zig");
 
-fn expectDiagnostic(ctx: *const json_decode.Context, expected: []const u8) !void {
+fn expectErrorMessage(ctx: *const json_decode.Context, expected: []const u8) !void {
     var buffer: [1_024]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
-    try ctx.print(&writer);
+    try ctx.printError(&writer);
     try std.testing.expectEqualStrings(expected, writer.buffered());
+}
+
+test "readme example" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+
+    const input =
+        \\{
+        \\  "name": "Tony",
+        \\  "hobbies": [
+        \\    { "id": 1, "name": "Football" },
+        \\    { "id": 2, "name": "Game Development" }
+        \\  ]
+        \\}
+    ;
+
+    const Hobby: type = struct {
+        id: usize,
+        name: []const u8,
+        pub const decoder = json_decode.object(@This(), .{
+            .id = json_decode.field(
+                usize,
+                "id",
+                json_decode.uint(usize),
+            ),
+            .name = json_decode.field(
+                []const u8,
+                "name",
+                json_decode.string,
+            ),
+        });
+    };
+
+    const Person: type = struct {
+        name: []const u8,
+        hobbies: []Hobby,
+        top_hobby: []const u8,
+        pub const decoder = json_decode.object(@This(), .{
+            .name = json_decode.field(
+                []const u8,
+                "name",
+                json_decode.string,
+            ),
+            .hobbies = json_decode.field(
+                []Hobby,
+                "hobbies",
+                json_decode.array(Hobby, Hobby.decoder),
+            ),
+            .top_hobby = json_decode.fieldIn(
+                []const u8,
+                &.{
+                    .{ .name = "hobbies" },
+                    .{ .index = 0 },
+                    .{ .name = "name" },
+                },
+                json_decode.string,
+            ),
+        });
+    };
+
+    var decode_context: json_decode.Context = .init(input);
+    const person = json_decode.parse(Person, arena.allocator(), &decode_context, Person.decoder) catch {
+        var stderr_writer = std.Io.File.stderr().writer(std.testing.io, &.{});
+        try decode_context.printErrorLn(&stderr_writer.interface);
+
+        return error.TestFailed;
+    };
+    try std.testing.expectEqualStrings("Football", person.top_hobby);
 }
 
 test "parse maps a JSON string to a differently named field" {
@@ -21,7 +89,7 @@ test "parse maps a JSON string to a differently named field" {
     };
 
     const decoder = json_decode.object(Output, .{
-        .hello = json_decode.field([]const u8, "Hello", json_decode.jsonString),
+        .hello = json_decode.field([]const u8, "Hello", json_decode.string),
     });
 
     var ctx: json_decode.Context = .init(input);
@@ -45,9 +113,9 @@ test "parse decodes a boolean and signed and unsigned integers" {
     };
 
     const decoder = json_decode.object(Output, .{
-        .active = json_decode.field(bool, "active", json_decode.jsonBool),
-        .offset = json_decode.field(i16, "offset", json_decode.jsonInt(i16)),
-        .count = json_decode.field(u32, "count", json_decode.jsonUint(u32)),
+        .active = json_decode.field(bool, "active", json_decode.boolean),
+        .offset = json_decode.field(i16, "offset", json_decode.int(i16)),
+        .count = json_decode.field(u32, "count", json_decode.uint(u32)),
     });
 
     var ctx: json_decode.Context = .init(input);
@@ -98,8 +166,8 @@ test "parse accepts both null and a string for nullable fields" {
     };
 
     const decoder = json_decode.object(Output, .{
-        .name = json_decode.field(?[]const u8, "name", json_decode.nullable([]const u8, json_decode.jsonString)),
-        .alias = json_decode.field(?[]const u8, "alias", json_decode.nullable([]const u8, json_decode.jsonString)),
+        .name = json_decode.field(?[]const u8, "name", json_decode.nullable([]const u8, json_decode.string)),
+        .alias = json_decode.field(?[]const u8, "alias", json_decode.nullable([]const u8, json_decode.string)),
     });
 
     var ctx: json_decode.Context = .init(input);
@@ -123,7 +191,7 @@ test "parse validates a null field and supplies a fixed value" {
     };
 
     const decoder = json_decode.object(Output, .{
-        .result = json_decode.field(void, "result", json_decode.jsonNull),
+        .result = json_decode.field(void, "result", json_decode.nullValue),
         .version = json_decode.fixed(u8, 1),
     });
 
@@ -146,14 +214,54 @@ test "parse reports a missing required field" {
     };
 
     const decoder = json_decode.object(Output, .{
-        .name = json_decode.field([]const u8, "name", json_decode.jsonString),
+        .name = json_decode.field([]const u8, "name", json_decode.string),
     });
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(Output, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectError(error.InvalidJSON, output);
-    try expectDiagnostic(&ctx, "Missing field name");
+    try expectErrorMessage(&ctx, "Missing field \"name\"");
+}
+
+test "parse quotes a missing field and its full array path separately" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+
+    const input =
+        \\{ "hobbies": [{ "id": 1 }] }
+    ;
+    const decoder = json_decode.field([][]const u8, "hobbies", json_decode.array(
+        []const u8,
+        json_decode.field([]const u8, "name", json_decode.string),
+    ));
+
+    var ctx: json_decode.Context = .init(input);
+    const output = json_decode.parse([][]const u8, arena.allocator(), &ctx, decoder);
+
+    try std.testing.expectError(error.InvalidJSON, output);
+    try expectErrorMessage(&ctx, "Missing field \"name\" at \"hobbies[0]\"");
+}
+
+test "parse escapes quotes and backslashes in field names and paths" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+
+    const input =
+        \\{ "a\"b": {} }
+    ;
+    const decoder = json_decode.fieldIn(bool, &.{
+        .{ .name = "a\"b" },
+        .{ .name = "c\\d" },
+    }, json_decode.boolean);
+
+    var ctx: json_decode.Context = .init(input);
+    const output = json_decode.parse(bool, arena.allocator(), &ctx, decoder);
+
+    try std.testing.expectError(error.InvalidJSON, output);
+    try expectErrorMessage(&ctx,
+        \\Missing field "c\\d" at "a\"b"
+    );
 }
 
 test "parse rejects a negative value for an unsigned integer" {
@@ -169,14 +277,14 @@ test "parse rejects a negative value for an unsigned integer" {
     };
 
     const decoder = json_decode.object(Output, .{
-        .count = json_decode.field(u32, "count", json_decode.jsonUint(u32)),
+        .count = json_decode.field(u32, "count", json_decode.uint(u32)),
     });
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(Output, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectError(error.InvalidJSON, output);
-    try expectDiagnostic(&ctx, "Expected unsigned integer, got negative integer -1 at count");
+    try expectErrorMessage(&ctx, "Expected unsigned integer, got negative integer -1 at \"count\"");
 }
 
 test "parse converts integer and fractional array elements to floats" {
@@ -192,7 +300,7 @@ test "parse converts integer and fractional array elements to floats" {
     };
 
     const decoder = json_decode.object(Output, .{
-        .samples = json_decode.field([]f32, "samples", json_decode.array(f32, json_decode.jsonFloat(f32))),
+        .samples = json_decode.field([]f32, "samples", json_decode.array(f32, json_decode.float(f32))),
     });
 
     var ctx: json_decode.Context = .init(input);
@@ -215,8 +323,8 @@ test "parse maps elements of a root array to struct fields by index" {
     };
 
     const decoder = json_decode.object(Output, .{
-        .name = json_decode.index([]const u8, 0, json_decode.jsonString),
-        .age = json_decode.index(u8, 1, json_decode.jsonUint(u8)),
+        .name = json_decode.index([]const u8, 0, json_decode.string),
+        .age = json_decode.index(u8, 1, json_decode.uint(u8)),
     });
 
     var ctx: json_decode.Context = .init(input);
@@ -239,14 +347,14 @@ test "parse reports an out-of-bounds array index" {
     };
 
     const decoder = json_decode.object(Output, .{
-        .age = json_decode.index(u8, 1, json_decode.jsonUint(u8)),
+        .age = json_decode.index(u8, 1, json_decode.uint(u8)),
     });
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(Output, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectError(error.InvalidJSON, output);
-    try expectDiagnostic(&ctx, "Index out of bounds 1");
+    try expectErrorMessage(&ctx, "Index out of bounds 1");
 }
 
 test "parse identifies the invalid field in the second array element" {
@@ -265,7 +373,7 @@ test "parse identifies the invalid field in the second array element" {
     };
 
     const user_decoder = comptime json_decode.object(User, .{
-        .active = json_decode.field(bool, "active", json_decode.jsonBool),
+        .active = json_decode.field(bool, "active", json_decode.boolean),
     });
     const decoder = comptime json_decode.object(Output, .{
         .users = json_decode.field([]User, "users", json_decode.array(User, user_decoder)),
@@ -275,7 +383,7 @@ test "parse identifies the invalid field in the second array element" {
     const output = json_decode.parse(Output, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectError(error.InvalidJSON, output);
-    try expectDiagnostic(&ctx, "Expected bool, got string at users[1].active");
+    try expectErrorMessage(&ctx, "Expected bool, got string at \"users[1].active\"");
 }
 
 test "parse preserves false in a present optional field" {
@@ -291,14 +399,14 @@ test "parse preserves false in a present optional field" {
     };
 
     const decoder = json_decode.object(Output, .{
-        .active = json_decode.optionalField(bool, "active", json_decode.jsonBool),
+        .active = json_decode.optionalField(bool, "active", json_decode.boolean),
     });
 
     var ctx: json_decode.Context = .init(input);
     const output = try json_decode.parse(Output, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectEqual(false, output.active);
-    try expectDiagnostic(&ctx, "");
+    try expectErrorMessage(&ctx, "");
 }
 
 test "parse returns null for a missing optional field" {
@@ -314,14 +422,14 @@ test "parse returns null for a missing optional field" {
     };
 
     const decoder = json_decode.object(Output, .{
-        .active = json_decode.optionalField(bool, "active", json_decode.jsonBool),
+        .active = json_decode.optionalField(bool, "active", json_decode.boolean),
     });
 
     var ctx: json_decode.Context = .init(input);
     const output = try json_decode.parse(Output, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectEqual(null, output.active);
-    try expectDiagnostic(&ctx, "");
+    try expectErrorMessage(&ctx, "");
 }
 
 test "parse rejects explicit null for an optional boolean" {
@@ -337,14 +445,14 @@ test "parse rejects explicit null for an optional boolean" {
     };
 
     const decoder = json_decode.object(Output, .{
-        .active = json_decode.optionalField(bool, "active", json_decode.jsonBool),
+        .active = json_decode.optionalField(bool, "active", json_decode.boolean),
     });
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(Output, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectError(error.InvalidJSON, output);
-    try expectDiagnostic(&ctx, "Expected bool, got null at active");
+    try expectErrorMessage(&ctx, "Expected bool, got null at \"active\"");
 }
 
 test "parse follows a fieldIn path through an array of objects" {
@@ -364,14 +472,14 @@ test "parse follows a fieldIn path through an array of objects" {
             .{ .name = "users" },
             .{ .index = 1 },
             .{ .name = "name" },
-        }, json_decode.jsonString),
+        }, json_decode.string),
     });
 
     var ctx: json_decode.Context = .init(input);
     const output = try json_decode.parse(Output, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectEqualStrings("Grace", output.name);
-    try expectDiagnostic(&ctx, "");
+    try expectErrorMessage(&ctx, "");
 }
 
 test "parse reports the full path of an invalid required value" {
@@ -392,7 +500,7 @@ test "parse reports the full path of an invalid required value" {
                     .{ .name = "details" },
                     .{ .name = "age" },
                 },
-                json_decode.jsonUint(u8),
+                json_decode.uint(u8),
             ),
         });
     };
@@ -401,7 +509,7 @@ test "parse reports the full path of an invalid required value" {
     const output = json_decode.parse(Output, arena.allocator(), &ctx, Output.decoder);
 
     try std.testing.expectError(error.InvalidJSON, output);
-    try expectDiagnostic(&ctx, "Expected integer, got bool at user.details.age");
+    try expectErrorMessage(&ctx, "Expected integer, got bool at \"user.details.age\"");
 }
 
 test "parse expects a root array for fieldIn starting with an index" {
@@ -409,13 +517,13 @@ test "parse expects a root array for fieldIn starting with an index" {
     defer arena.deinit();
 
     const input = "false";
-    const decoder = json_decode.fieldIn(bool, &.{.{ .index = 0 }}, json_decode.jsonBool);
+    const decoder = json_decode.fieldIn(bool, &.{.{ .index = 0 }}, json_decode.boolean);
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(bool, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectError(error.InvalidJSON, output);
-    try expectDiagnostic(&ctx, "Invalid JSON value, expecting array with index 0, got bool");
+    try expectErrorMessage(&ctx, "Invalid JSON value, expecting array with index 0, got bool");
 }
 
 test "parse reports the expected index when a field holds a scalar" {
@@ -428,13 +536,13 @@ test "parse reports the expected index when a field holds a scalar" {
     const decoder = json_decode.fieldIn(bool, &.{
         .{ .name = "users" },
         .{ .index = 0 },
-    }, json_decode.jsonBool);
+    }, json_decode.boolean);
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(bool, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectError(error.InvalidJSON, output);
-    try expectDiagnostic(&ctx, "Invalid JSON value, expecting array with index 0, got bool at users");
+    try expectErrorMessage(&ctx, "Invalid JSON value, expecting array with index 0, got bool at \"users\"");
 }
 
 test "parse rejects an index applied to an object" {
@@ -447,13 +555,13 @@ test "parse rejects an index applied to an object" {
     const decoder = json_decode.fieldIn(bool, &.{
         .{ .name = "users" },
         .{ .index = 0 },
-    }, json_decode.jsonBool);
+    }, json_decode.boolean);
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(bool, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectError(error.InvalidJSON, output);
-    try expectDiagnostic(&ctx, "Attempted to access an object with an index key at users");
+    try expectErrorMessage(&ctx, "Attempted to access an object with an index key at \"users\"");
 }
 
 test "parse follows an optionalFieldIn path through an array of objects" {
@@ -473,14 +581,14 @@ test "parse follows an optionalFieldIn path through an array of objects" {
             .{ .name = "users" },
             .{ .index = 1 },
             .{ .name = "age" },
-        }, json_decode.jsonUint(u8)),
+        }, json_decode.uint(u8)),
     });
 
     var ctx: json_decode.Context = .init(input);
     const output = try json_decode.parse(Output, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectEqual(42, output.age);
-    try expectDiagnostic(&ctx, "");
+    try expectErrorMessage(&ctx, "");
 }
 
 test "parse returns null for a missing element on an optional path" {
@@ -500,14 +608,14 @@ test "parse returns null for a missing element on an optional path" {
             .{ .name = "users" },
             .{ .index = 0 },
             .{ .name = "age" },
-        }, json_decode.jsonUint(u8)),
+        }, json_decode.uint(u8)),
     });
 
     var ctx: json_decode.Context = .init(input);
     const output = try json_decode.parse(Output, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectEqual(null, output.age);
-    try expectDiagnostic(&ctx, "");
+    try expectErrorMessage(&ctx, "");
 }
 
 test "parse returns null for a missing field at the end of an optional path" {
@@ -528,7 +636,7 @@ test "parse returns null for a missing field at the end of an optional path" {
                     .{ .name = "details" },
                     .{ .name = "age" },
                 },
-                json_decode.jsonUint(u8),
+                json_decode.uint(u8),
             ),
         });
     };
@@ -537,7 +645,7 @@ test "parse returns null for a missing field at the end of an optional path" {
     const output = try json_decode.parse(Output, arena.allocator(), &ctx, Output.decoder);
 
     try std.testing.expectEqual(null, output.age);
-    try expectDiagnostic(&ctx, "");
+    try expectErrorMessage(&ctx, "");
 }
 
 test "parse reports the full path of an invalid optional value" {
@@ -556,14 +664,14 @@ test "parse reports the full path of an invalid optional value" {
         .age = json_decode.optionalFieldIn(u8, &.{
             .{ .name = "user" },
             .{ .name = "age" },
-        }, json_decode.jsonUint(u8)),
+        }, json_decode.uint(u8)),
     });
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(Output, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectError(error.InvalidJSON, output);
-    try expectDiagnostic(&ctx, "Expected integer, got string at user.age");
+    try expectErrorMessage(&ctx, "Expected integer, got string at \"user.age\"");
 }
 
 test "parse clears a missing optional path before reporting a root field error" {
@@ -585,12 +693,12 @@ test "parse clears a missing optional path before reporting a root field error" 
                     .{ .name = "details" },
                     .{ .name = "age" },
                 },
-                json_decode.jsonUint(u8),
+                json_decode.uint(u8),
             ),
             .id = json_decode.field(
                 u32,
                 "id",
-                json_decode.jsonUint(u32),
+                json_decode.uint(u32),
             ),
         });
     };
@@ -599,7 +707,7 @@ test "parse clears a missing optional path before reporting a root field error" 
     const output = json_decode.parse(Output, arena.allocator(), &ctx, Output.decoder);
 
     try std.testing.expectError(error.InvalidJSON, output);
-    try expectDiagnostic(&ctx, "Expected integer, got bool at id");
+    try expectErrorMessage(&ctx, "Expected integer, got bool at \"id\"");
 }
 
 test "parse preserves the parent path after a missing optional field" {
@@ -618,8 +726,8 @@ test "parse preserves the parent path after a missing optional field" {
             .age = json_decode.optionalFieldIn(u8, &.{
                 .{ .name = "details" },
                 .{ .name = "age" },
-            }, json_decode.jsonUint(u8)),
-            .id = json_decode.field(u32, "id", json_decode.jsonUint(u32)),
+            }, json_decode.uint(u8)),
+            .id = json_decode.field(u32, "id", json_decode.uint(u32)),
         });
     };
 
@@ -635,7 +743,7 @@ test "parse preserves the parent path after a missing optional field" {
     const output = json_decode.parse(Output, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectError(error.InvalidJSON, output);
-    try expectDiagnostic(&ctx, "Expected integer, got bool at user.id");
+    try expectErrorMessage(&ctx, "Expected integer, got bool at \"user.id\"");
 }
 
 test "parse expects a root array for optionalFieldIn starting with an index" {
@@ -643,13 +751,13 @@ test "parse expects a root array for optionalFieldIn starting with an index" {
     defer arena.deinit();
 
     const input = "false";
-    const decoder = json_decode.optionalFieldIn(bool, &.{.{ .index = 0 }}, json_decode.jsonBool);
+    const decoder = json_decode.optionalFieldIn(bool, &.{.{ .index = 0 }}, json_decode.boolean);
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(?bool, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectError(error.InvalidJSON, output);
-    try expectDiagnostic(&ctx, "Invalid JSON value, expecting array with index 0, got bool");
+    try expectErrorMessage(&ctx, "Invalid JSON value, expecting array with index 0, got bool");
 }
 
 test "parse reports the expected key when an array element is a scalar" {
@@ -663,13 +771,13 @@ test "parse reports the expected key when an array element is a scalar" {
         .{ .name = "users" },
         .{ .index = 0 },
         .{ .name = "active" },
-    }, json_decode.jsonBool);
+    }, json_decode.boolean);
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(?bool, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectError(error.InvalidJSON, output);
-    try expectDiagnostic(&ctx, "Invalid JSON value, expecting object with key active, got bool at users[0]");
+    try expectErrorMessage(&ctx, "Invalid JSON value, expecting object with key \"active\", got bool at \"users[0]\"");
 }
 
 test "parse rejects a named key applied to an array" {
@@ -683,11 +791,11 @@ test "parse rejects a named key applied to an array" {
         .{ .name = "users" },
         .{ .index = 0 },
         .{ .name = "active" },
-    }, json_decode.jsonBool);
+    }, json_decode.boolean);
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(?bool, arena.allocator(), &ctx, decoder);
 
     try std.testing.expectError(error.InvalidJSON, output);
-    try expectDiagnostic(&ctx, "Attempted to access an array with a named key at users[0]");
+    try expectErrorMessage(&ctx, "Attempted to access an array with a named key at \"users[0]\"");
 }

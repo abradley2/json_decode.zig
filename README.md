@@ -2,6 +2,88 @@
 
 JSON decoding in Zig with nice error messages
 
+Use `json_decode.string` for strings and `json_decode.boolean` for booleans.
+For numbers, choose the output type with `json_decode.int(i32)`,
+`json_decode.uint(usize)`, or `json_decode.float(f64)`.
+`json_decode.nullValue` accepts only JSON `null` and returns `void`.
+
+## Usage Example
+
+```example.zig
+var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+defer arena.deinit();
+
+const input =
+    \\{
+    \\  "name": "Tony",
+    \\  "hobbies": [
+    \\    { "id": 1, "name": "Football" },
+    \\    { "id": 2, "name": "Game Development" }
+    \\  ]
+    \\}
+;
+
+const Hobby: type = struct {
+    id: usize,
+    name: []const u8,
+    pub const decoder = json_decode.object(@This(), .{
+        .id = json_decode.field(
+            usize,
+            "id",
+            json_decode.uint(usize),
+        ),
+        .name = json_decode.field(
+            []const u8,
+            "name",
+            json_decode.string,
+        ),
+    });
+};
+
+const Person: type = struct {
+    name: []const u8,
+    hobbies: []Hobby,
+    top_hobby: []const u8,
+    pub const decoder = json_decode.object(@This(), .{
+        .name = json_decode.field(
+            []const u8,
+            "name",
+            json_decode.string,
+        ),
+        .hobbies = json_decode.field(
+            []Hobby,
+            "hobbies",
+            json_decode.array(Hobby, Hobby.decoder),
+        ),
+        .top_hobby = json_decode.fieldIn(
+            []const u8,
+            &.{
+                .{ .name = "hobbies" },
+                .{ .index = 0 },
+                .{ .name = "name" },
+            },
+            json_decode.string,
+        ),
+    });
+};
+
+var decode_context: json_decode.Context = .init(input);
+const person = try json_decode.parse(Person, arena.allocator(), &decode_context, Person.decoder);
+try std.testing.expectEqualStrings("Football", person.top_hobby);
+```
+
+## Handling Errors
+
+Error information is stored in the `json_decode.Context` struct. To print it, provide a writer.
+```example.zig
+const person = json_decode.parse(Person, arena.allocator(), &decode_context, Person.decoder) catch |err| {
+    var stderr_writer = std.Io.File.stderr().writer(std.testing.io, &.{});
+    try decode_context.printError(&stderr_writer.interface);
+
+    return err;
+};
+```
+
 ## Installation
 
 This is public domain software and requires no attribution or credit. Just 
