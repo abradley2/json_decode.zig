@@ -125,7 +125,7 @@ fn decodeJsonBool(allocator: Allocator, ctx: *Context, value: Value) Error!bool 
     return json_bool;
 }
 
-pub const boolean: Decoder(bool) = .{
+pub const @"bool": Decoder(bool) = .{
     .decode = &decodeJsonBool,
 };
 
@@ -196,7 +196,7 @@ fn decodeJsonNull(allocator: Allocator, ctx: *Context, value: Value) Error!void 
     return;
 }
 
-pub const nullValue: Decoder(void) = .{
+pub const @"null": Decoder(void) = .{
     .decode = &decodeJsonNull,
 };
 

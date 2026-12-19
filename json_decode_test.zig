@@ -16,7 +16,7 @@ test "readme example" {
         \\{
         \\  "name": "Tony",
         \\  "hobbies": [
-        \\    { "id": 1, "name": 1 },
+        \\    { "id": 1, "name": "Football" },
         \\    { "id": 2, "name": "Game Development" }
         \\  ]
         \\}
@@ -113,7 +113,7 @@ test "parse decodes a boolean and signed and unsigned integers" {
     };
 
     const decoder = json_decode.object(Output, .{
-        .active = json_decode.field(bool, "active", json_decode.boolean),
+        .active = json_decode.field(bool, "active", json_decode.bool),
         .offset = json_decode.field(i16, "offset", json_decode.int(i16)),
         .count = json_decode.field(u32, "count", json_decode.uint(u32)),
     });
@@ -191,7 +191,7 @@ test "parse validates a null field and supplies a fixed value" {
     };
 
     const decoder = json_decode.object(Output, .{
-        .result = json_decode.field(void, "result", json_decode.nullValue),
+        .result = json_decode.field(void, "result", json_decode.null),
         .version = json_decode.fixed(u8, 1),
     });
 
@@ -253,7 +253,7 @@ test "parse escapes quotes and backslashes in field names and paths" {
     const decoder = json_decode.fieldIn(bool, &.{
         .{ .name = "a\"b" },
         .{ .name = "c\\d" },
-    }, json_decode.boolean);
+    }, json_decode.bool);
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(bool, arena.allocator(), &ctx, decoder);
@@ -373,7 +373,7 @@ test "parse identifies the invalid field in the second array element" {
     };
 
     const user_decoder = comptime json_decode.object(User, .{
-        .active = json_decode.field(bool, "active", json_decode.boolean),
+        .active = json_decode.field(bool, "active", json_decode.bool),
     });
     const decoder = comptime json_decode.object(Output, .{
         .users = json_decode.field([]User, "users", json_decode.array(User, user_decoder)),
@@ -399,7 +399,7 @@ test "parse preserves false in a present optional field" {
     };
 
     const decoder = json_decode.object(Output, .{
-        .active = json_decode.optionalField(bool, "active", json_decode.boolean),
+        .active = json_decode.optionalField(bool, "active", json_decode.bool),
     });
 
     var ctx: json_decode.Context = .init(input);
@@ -422,7 +422,7 @@ test "parse returns null for a missing optional field" {
     };
 
     const decoder = json_decode.object(Output, .{
-        .active = json_decode.optionalField(bool, "active", json_decode.boolean),
+        .active = json_decode.optionalField(bool, "active", json_decode.bool),
     });
 
     var ctx: json_decode.Context = .init(input);
@@ -445,7 +445,7 @@ test "parse rejects explicit null for an optional boolean" {
     };
 
     const decoder = json_decode.object(Output, .{
-        .active = json_decode.optionalField(bool, "active", json_decode.boolean),
+        .active = json_decode.optionalField(bool, "active", json_decode.bool),
     });
 
     var ctx: json_decode.Context = .init(input);
@@ -517,7 +517,7 @@ test "parse expects a root array for fieldIn starting with an index" {
     defer arena.deinit();
 
     const input = "false";
-    const decoder = json_decode.fieldIn(bool, &.{.{ .index = 0 }}, json_decode.boolean);
+    const decoder = json_decode.fieldIn(bool, &.{.{ .index = 0 }}, json_decode.bool);
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(bool, arena.allocator(), &ctx, decoder);
@@ -536,7 +536,7 @@ test "parse reports the expected index when a field holds a scalar" {
     const decoder = json_decode.fieldIn(bool, &.{
         .{ .name = "users" },
         .{ .index = 0 },
-    }, json_decode.boolean);
+    }, json_decode.bool);
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(bool, arena.allocator(), &ctx, decoder);
@@ -555,7 +555,7 @@ test "parse rejects an index applied to an object" {
     const decoder = json_decode.fieldIn(bool, &.{
         .{ .name = "users" },
         .{ .index = 0 },
-    }, json_decode.boolean);
+    }, json_decode.bool);
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(bool, arena.allocator(), &ctx, decoder);
@@ -751,7 +751,7 @@ test "parse expects a root array for optionalFieldIn starting with an index" {
     defer arena.deinit();
 
     const input = "false";
-    const decoder = json_decode.optionalFieldIn(bool, &.{.{ .index = 0 }}, json_decode.boolean);
+    const decoder = json_decode.optionalFieldIn(bool, &.{.{ .index = 0 }}, json_decode.bool);
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(?bool, arena.allocator(), &ctx, decoder);
@@ -771,7 +771,7 @@ test "parse reports the expected key when an array element is a scalar" {
         .{ .name = "users" },
         .{ .index = 0 },
         .{ .name = "active" },
-    }, json_decode.boolean);
+    }, json_decode.bool);
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(?bool, arena.allocator(), &ctx, decoder);
@@ -791,7 +791,7 @@ test "parse rejects a named key applied to an array" {
         .{ .name = "users" },
         .{ .index = 0 },
         .{ .name = "active" },
-    }, json_decode.boolean);
+    }, json_decode.bool);
 
     var ctx: json_decode.Context = .init(input);
     const output = json_decode.parse(?bool, arena.allocator(), &ctx, decoder);
