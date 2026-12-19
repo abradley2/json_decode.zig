@@ -16,7 +16,7 @@ test "readme example" {
         \\{
         \\  "name": "Tony",
         \\  "hobbies": [
-        \\    { "id": 1, "name": "Football" },
+        \\    { "id": 1, "name": 1 },
         \\    { "id": 2, "name": "Game Development" }
         \\  ]
         \\}

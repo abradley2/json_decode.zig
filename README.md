@@ -1,11 +1,11 @@
 # json_decode.zig
 
-JSON decoding in Zig with nice error messages
+JSON decoding in Zig with nicer error messages that tell you
+exactly what went wrong when decoding. For example: `Expected string, got integer at "hobbies[0].name"`
 
-Use `json_decode.string` for strings and `json_decode.boolean` for booleans.
-For numbers, choose the output type with `json_decode.int(i32)`,
-`json_decode.uint(usize)`, or `json_decode.float(f64)`.
-`json_decode.nullValue` accepts only JSON `null` and returns `void`.
+Also provides utilities like `fieldIn` allowing you to decode nested fields at a path.
+You should not necessarily have to structure your types as a shadow of the JSON structure
+to properly decode things.
 
 ## Usage Example
 
